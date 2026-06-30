@@ -1,0 +1,70 @@
+name: Stock monitor (Digivice)
+
+# Watches a product page and opens a GitHub issue when it looks back in stock.
+#
+# NOTE: GitHub only runs `schedule` triggers from the repository's DEFAULT
+# branch. This workflow will start firing on its own once it is merged into
+# `main`. Until then, use the "Run workflow" button (workflow_dispatch) to
+# test it from any branch.
+
+on:
+  schedule:
+    # Every 30 minutes (off the :00/:30 marks to be polite to the scheduler).
+    - cron: "13,43 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: stock-monitor
+  cancel-in-progress: false
+
+env:
+  PRODUCT_URL: "https://dreamtoy.co.th/p-8002121.html"
+  PRODUCT_NAME: "Digivice (dreamtoy p-8002121)"
+  # Issues opened by this workflow get this label so repeat alerts can be
+  # de-duplicated. Close the issue once you've acted on it to re-arm alerts.
+  ALERT_LABEL: "restock-alert"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Check stock
+        id: check
+        run: python scripts/check_stock.py
+
+      - name: Open restock alert issue
+        if: steps.check.outputs.in_stock == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NAME: ${{ steps.check.outputs.product_name }}
+          TITLE: ${{ steps.check.outputs.issue_title }}
+          BODY: ${{ steps.check.outputs.issue_body }}
+        run: |
+          set -euo pipefail
+
+          # Make sure the label exists (ignore error if it already does).
+          gh label create "$ALERT_LABEL" \
+            --color FF6B00 \
+            --description "Product looks back in stock" 2>/dev/null || true
+
+          # De-dupe: skip if an open alert issue for this product already exists.
+          existing=$(gh issue list --state open --label "$ALERT_LABEL" \
+            --search "$NAME in:title" --json number --jq 'length')
+          if [ "${existing:-0}" -gt 0 ]; then
+            echo "An open restock alert already exists — not opening another."
+            exit 0
+          fi
+
+          gh issue create --title "$TITLE" --label "$ALERT_LABEL" --body "$BODY"
